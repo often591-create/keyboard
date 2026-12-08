@@ -5,7 +5,9 @@ import android.content.ClipboardManager
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.drawable.Drawable
+import android.graphics.Color
 import android.graphics.drawable.GradientDrawable
+import android.graphics.drawable.LayerDrawable
 import android.graphics.drawable.StateListDrawable
 import android.inputmethodservice.InputMethodService
 import android.os.Bundle
@@ -26,6 +28,7 @@ import android.view.inputmethod.InputMethodManager
 import android.widget.FrameLayout
 import android.widget.HorizontalScrollView
 import android.widget.LinearLayout
+import android.widget.PopupWindow
 import android.widget.ScrollView
 import android.widget.TextView
 import android.widget.Toast
@@ -42,6 +45,9 @@ class ImeService : InputMethodService() {
     private lateinit var candBar: LinearLayout
     private lateinit var candScroll: HorizontalScrollView
     private lateinit var toolbar: LinearLayout
+    private lateinit var expandBtn: TextView
+    private var candExpanded = false
+    private var curCands: List<Cand> = emptyList()
     private lateinit var body: FrameLayout
 
     private var mode = Mode.ZHUYIN
@@ -96,6 +102,7 @@ class ImeService : InputMethodService() {
 
     override fun onFinishInputView(finishingInput: Boolean) {
         super.onFinishInputView(finishingInput)
+        hidePreview()
         comp.setLength(0)
         stopVoice()
     }
@@ -122,6 +129,54 @@ class ImeService : InputMethodService() {
         return sl
     }
 
+    private fun keyBg(color: Int): Drawable {
+        val shadow = GradientDrawable()
+        shadow.setColor(Color.argb(70, 0, 0, 0))
+        shadow.cornerRadius = dp(7).toFloat()
+        val top = GradientDrawable()
+        top.setColor(color)
+        top.cornerRadius = dp(7).toFloat()
+        val ld = LayerDrawable(arrayOf<Drawable>(shadow, top))
+        ld.setLayerInset(1, 0, 0, 0, dp(2))
+        val p = GradientDrawable()
+        p.setColor(theme.accent)
+        p.cornerRadius = dp(7).toFloat()
+        p.alpha = 150
+        val sl = StateListDrawable()
+        sl.addState(intArrayOf(android.R.attr.state_pressed), p)
+        sl.addState(intArrayOf(), ld)
+        return sl
+    }
+
+    private var previewPopup: PopupWindow? = null
+
+    private fun showPreview(v: View, text: String) {
+        hidePreview()
+        try {
+            val t = label(text, 28f, theme.text)
+            t.background = bg(theme.key)
+            val w = dp(56)
+            val h = dp(66)
+            val pw = PopupWindow(t, w, h)
+            pw.isTouchable = false
+            pw.isFocusable = false
+            pw.isClippingEnabled = false
+            val loc = IntArray(2)
+            v.getLocationInWindow(loc)
+            pw.showAtLocation(v, Gravity.NO_GRAVITY, loc[0] + v.width / 2 - w / 2, loc[1] - h - dp(2))
+            previewPopup = pw
+        } catch (e: Throwable) {
+        }
+    }
+
+    private fun hidePreview() {
+        try {
+            previewPopup?.dismiss()
+        } catch (e: Throwable) {
+        }
+        previewPopup = null
+    }
+
     private fun toast(s: String) {
         Toast.makeText(this, s, Toast.LENGTH_SHORT).show()
     }
@@ -137,7 +192,16 @@ class ImeService : InputMethodService() {
 
     private fun key(text: String, weight: Float, alt: Boolean, sizeSp: Float, onTap: () -> Unit): TextView {
         val tv = label(text, sizeSp * fs(), theme.text)
-        tv.background = bg(if (alt) theme.keyAlt else theme.key)
+        tv.background = keyBg(if (alt) theme.keyAlt else theme.key)
+        if (text.length == 1 && text != "⇧" && text != "⇪" && text != "↵" && text != "⌫") {
+            tv.setOnTouchListener { v, e ->
+                when (e.actionMasked) {
+                    MotionEvent.ACTION_DOWN -> showPreview(v, text)
+                    MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> hidePreview()
+                }
+                false
+            }
+        }
         val lp = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, weight)
         lp.setMargins(dp(2), dp(3), dp(2), dp(3))
         tv.layoutParams = lp
@@ -205,6 +269,14 @@ class ImeService : InputMethodService() {
         candBar.gravity = Gravity.CENTER_VERTICAL
         candScroll.addView(candBar, ViewGroup.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.MATCH_PARENT))
         candRow.addView(candScroll, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f))
+        expandBtn = label("▾", 20f, theme.text)
+        expandBtn.visibility = View.GONE
+        expandBtn.setOnClickListener {
+            candExpanded = !candExpanded
+            expandBtn.text = if (candExpanded) "▴" else "▾"
+            buildBody()
+        }
+        candRow.addView(expandBtn, LinearLayout.LayoutParams(dp(44), ViewGroup.LayoutParams.MATCH_PARENT))
         root.addView(candRow)
 
         // toolbar
@@ -264,6 +336,7 @@ class ImeService : InputMethodService() {
     }
 
     private fun switchMode(m: Mode) {
+        hidePreview()
         commitRawComposing()
         mode = m
         shift = false
@@ -291,6 +364,10 @@ class ImeService : InputMethodService() {
     private fun buildBody() {
         body.removeAllViews()
         hwView = null
+        if (candExpanded && curCands.isNotEmpty()) {
+            body.addView(candGrid())
+            return
+        }
         val v = when (mode) {
             Mode.ZHUYIN -> zhuyinKeyboard()
             Mode.ENGLISH -> englishKeyboard()
@@ -416,6 +493,13 @@ class ImeService : InputMethodService() {
         candScroll.scrollTo(0, 0)
         if (comp.isEmpty()) {
             lastParsed = null
+            curCands = emptyList()
+            expandBtn.visibility = View.GONE
+            if (candExpanded) {
+                candExpanded = false
+                expandBtn.text = "▾"
+                buildBody()
+            }
             return
         }
         val p = parse(comp.toString())
@@ -424,8 +508,20 @@ class ImeService : InputMethodService() {
             addCandView("詞庫載入中…", null)
             return
         }
-        val list = Dict.lookup(p.syl, p.tones, 80)
-        for (c in list) addCandView(c.text, c)
+        val list = ArrayList<Cand>(Dict.lookup(p.syl, p.tones, 200))
+        val sentence = Dict.compose(p.syl, p.tones)
+        if (sentence != null && sentence.length > 1) {
+            var dup = false
+            for (c in list) if (c.text == sentence) dup = true
+            if (!dup) list.add(0, Cand(sentence, 0, p.syl.size, ""))
+        }
+        curCands = list
+        expandBtn.visibility = if (list.isEmpty()) View.GONE else View.VISIBLE
+        for ((i, c) in list.withIndex()) {
+            if (i >= 80) break
+            addCandView(c.text, c)
+        }
+        if (candExpanded) buildBody()
     }
 
     private fun addCandView(text: String, c: Cand?) {
@@ -436,10 +532,53 @@ class ImeService : InputMethodService() {
         candBar.addView(tv)
     }
 
+    private fun candGrid(): View {
+        val scroll = ScrollView(this)
+        scroll.layoutParams = FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, rowH() * 5)
+        val grid = LinearLayout(this)
+        grid.orientation = LinearLayout.VERTICAL
+        val perRow = 5
+        var i = 0
+        while (i < curCands.size) {
+            val r = LinearLayout(this)
+            r.orientation = LinearLayout.HORIZONTAL
+            r.layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(50))
+            for (j in 0 until perRow) {
+                val lp = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f)
+                lp.setMargins(dp(2), dp(2), dp(2), dp(2))
+                if (i + j < curCands.size) {
+                    val c = curCands[i + j]
+                    val tv = label(c.text, 18f * fs(), theme.text)
+                    tv.background = keyBg(theme.key)
+                    tv.layoutParams = lp
+                    tv.maxLines = 1
+                    tv.setOnClickListener {
+                        fx(it)
+                        pickCandidate(c)
+                    }
+                    r.addView(tv)
+                } else {
+                    val sp = View(this)
+                    sp.layoutParams = lp
+                    r.addView(sp)
+                }
+            }
+            grid.addView(r)
+            i += perRow
+        }
+        scroll.addView(grid)
+        return scroll
+    }
+
     private fun pickCandidate(c: Cand) {
         val p = lastParsed ?: return
         commitCjk(c.text)
-        Dict.recordPick(applicationContext, c.text)
+        if (c.freq > 0) Dict.recordPick(applicationContext, c.text)
+        if (candExpanded) {
+            candExpanded = false
+            expandBtn.text = "▾"
+            buildBody()
+        }
         val used = minOf(c.syllables, p.raw.size)
         val rest = StringBuilder()
         for (i in used until p.raw.size) rest.append(p.raw[i])
@@ -520,7 +659,7 @@ class ImeService : InputMethodService() {
     }
 
     // ---------- english ----------
-    private fun letterKey(ch: String): TextView {
+    private fun letterKey(ch: String, hint: String? = null): TextView {
         val shown = if (shift) ch.uppercase() else ch
         val k = key(shown, 1f, false, 20f) { }
         k.setOnClickListener {
@@ -531,6 +670,13 @@ class ImeService : InputMethodService() {
                 buildBody()
             }
         }
+        if (hint != null) {
+            k.setOnLongClickListener {
+                fx(it)
+                commit(hint)
+                true
+            }
+        }
         return k
     }
 
@@ -538,7 +684,7 @@ class ImeService : InputMethodService() {
         val col = LinearLayout(this)
         col.orientation = LinearLayout.VERTICAL
         val r1 = row()
-        for (ch in "qwertyuiop") r1.addView(letterKey(ch.toString()))
+        for ((idx, ch) in "qwertyuiop".withIndex()) r1.addView(letterKey(ch.toString(), ((idx + 1) % 10).toString()))
         col.addView(r1)
         val r2 = row()
         for (ch in "asdfghjkl") r2.addView(letterKey(ch.toString()))

@@ -84,15 +84,7 @@ object Dict {
         val n = syllables.size
         val sub = map.subMap(q, q + "￿")
         val out = ArrayList<Cand>()
-        for ((key, list) in sub) {
-            // Make sure the typed syllables (except the last, which may be partial) match whole syllables.
-            val parts = key.split(' ')
-            if (parts.size < n) continue
-            var ok = true
-            for (i in 0 until n - 1) {
-                if (parts[i] != syllables[i]) { ok = false; break }
-            }
-            if (!ok) continue
+        for ((_, list) in sub) {
             for (c in list) {
                 var good = true
                 for (i in 0 until n) {
@@ -122,6 +114,61 @@ object Dict {
             }
         }
         return res
+    }
+
+
+    private fun bestSpan(syl: List<String>, tones: List<Char>, from: Int, to: Int): Cand? {
+        val sb = StringBuilder()
+        for (k in from until to) {
+            if (k > from) sb.append(' ')
+            sb.append(syl[k])
+        }
+        val list = map[sb.toString()] ?: return null
+        var best: Cand? = null
+        for (c in list) {
+            var ok = true
+            for (k in from until to) {
+                val want = tones[k]
+                if (want == ' ') continue
+                val have = c.tones[k - from]
+                if (want == '1') {
+                    if (have != ' ') { ok = false; break }
+                } else if (have != want) { ok = false; break }
+            }
+            if (ok && (best == null || score(c) > score(best))) best = c
+        }
+        return best
+    }
+
+    /** Whole-sentence conversion (dynamic programming over phrase scores). Returns null if not all syllables are complete. */
+    fun compose(syl: List<String>, tones: List<Char>): String? {
+        val n = syl.size
+        if (!loaded || n < 2) return null
+        val best = DoubleArray(n + 1) { -1e18 }
+        val backJ = IntArray(n + 1) { -1 }
+        val backS = arrayOfNulls<String>(n + 1)
+        best[0] = 0.0
+        for (i in 1..n) {
+            for (j in maxOf(0, i - 8) until i) {
+                if (best[j] < -1e17) continue
+                val c = bestSpan(syl, tones, j, i) ?: continue
+                val sc = best[j] + Math.log(maxOf(score(c), 1).toDouble() / 5.0e6)
+                if (sc > best[i]) {
+                    best[i] = sc
+                    backJ[i] = j
+                    backS[i] = c.text
+                }
+            }
+        }
+        if (best[n] < -1e17) return null
+        val parts = ArrayList<String>()
+        var i = n
+        while (i > 0) {
+            parts.add(backS[i] ?: return null)
+            i = backJ[i]
+        }
+        parts.reverse()
+        return parts.joinToString("")
     }
 
     fun toSimplified(s: String): String {
