@@ -602,12 +602,8 @@ class ImeService : InputMethodService() {
         val last = comp[comp.length - 1]
         val ended = last == 'ˊ' || last == 'ˇ' || last == 'ˋ' || last == '˙' || last == '1'
         if (ended) {
-            val p = lastParsed
-            if (p != null && candBar.childCount > 0) {
-                candBar.getChildAt(0).performClick()
-            } else {
-                commitRawComposing()
-            }
+            // Space never auto-picks a candidate; the user chooses from the candidate bar.
+            return
         } else {
             comp.append('1')
             updateComposing()
